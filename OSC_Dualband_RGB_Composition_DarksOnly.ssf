@@ -1,0 +1,92 @@
+# ===== Siril 1.4.0-beta3 Script: Two Sequences (Ha/OIII dualband + RGB), darks only =====
+#
+# September 2025
+# (C) Stefan van Lier
+# OSC_Dualband_RGB_Composition_DarksOnly v0.2
+#
+########### PREPROCESSING SCRIPT ###########
+#
+# Folders (must exist):
+#   ./haoiii/lights/  
+#   ./haoiii/darks/  
+#   ./haoiii/process/
+#   ./rgb/lights/     
+#   ./rgb/darks/     
+#   ./rgb/process/
+#
+# Outputs:
+#   haoiii/process: Ha_stacked.fits, OIII_stacked.fits, HOO_linear.fits, Ha_L3.fits
+#   rgb/process:    RGB_stacked.fits
+#   project root:   NB_RGB_LRGB.fits
+
+requires 1.4.0-beta3
+cd .
+setext fits
+
+# ======================= A) DUALBAND (Ha/OIII) =======================
+cd haoiii/darks
+convert ha_darks
+stack ha_darks median -nonorm -out=../process/haoiii_masterdark
+cd ../lights
+
+# If RAW, use: convertraw ha_lights
+convert ha_lights
+calibrate ha_lights -dark=../process/haoiii_masterdark.fits -cfa -cc=dark 0 3 -prefix=pp_
+
+seqclean pp_ha_lights -reg
+register pp_ha_lights
+seqapplyreg pp_ha_lights -prefix=reg_ -framing=min
+
+# Extract after registration; Ha upsampled → identical scale for Ha & OIII
+seqextract_HaOIII reg_pp_ha_lights -resample=ha
+
+# Robust median stacks (stable on beta builds)
+stack Ha_reg_pp_ha_lights   median -norm=addscale -out=../process/Ha_stacked
+stack OIII_reg_pp_ha_lights median -norm=addscale -out=../process/OIII_stacked
+cd ../..
+
+# Optional narrowband color: HOO (R=Ha, G=OIII, B=OIII)
+rgbcomp haoiii/process/Ha_stacked.fits haoiii/process/OIII_stacked.fits haoiii/process/OIII_stacked.fits -out=haoiii/process/HOO_linear
+
+# ============================ B) RGB ================================
+cd rgb/darks
+convert rgb_darks
+stack rgb_darks median -nonorm -out=../process/rgb_masterdark
+cd ../lights
+
+# If RAW, use: convertraw rgb_lights
+convert rgb_lights
+calibrate rgb_lights -dark=../process/rgb_masterdark.fits -debayer -cc=dark 0 3 -prefix=pp_
+
+seqclean pp_rgb_lights -reg
+register pp_rgb_lights
+seqapplyreg pp_rgb_lights -prefix=reg_ -framing=min
+stack reg_pp_rgb_lights median -norm=addscale -out=../process/RGB_stacked
+cd ../..
+
+# ========== C) FINAL NB + RGB (align Ha to RGB; build LRGB via rgbcomp -lum) ==========
+# Make Ha a 3-layer gray RGB so both pair members have 3 layers for registration
+cd haoiii/process
+rgbcomp Ha_stacked.fits Ha_stacked.fits Ha_stacked.fits -out=Ha_L3.fits
+cd ../..
+
+# Build a 2-frame pair (Ha_L3, RGB), register to RGB geometry
+load haoiii/process/Ha_L3.fits
+save PAIR_HaRGB_00001.fits
+load rgb/process/RGB_stacked.fits
+save PAIR_HaRGB_00002.fits
+convert PAIR_HaRGB
+seqclean PAIR_HaRGB -reg
+setref PAIR_HaRGB 2
+register PAIR_HaRGB -transf=homography -minpairs=10 -maxstars=1200
+seqapplyreg PAIR_HaRGB -prefix=reg_ -framing=min
+
+# Final LRGB merge: L = registered Ha_L3, RGB = registered RGB (identical geometry)
+load reg_PAIR_HaRGB_00001.fits
+split L_from_Ha_r L_from_Ha_g L_from_Ha_b
+rgbcomp -lum=L_from_Ha_r.fits reg_PAIR_HaRGB_00002.fits -out=NB_RGB_LRGB
+
+log ==== Done ====
+log haoiii/process: Ha_stacked.fits, OIII_stacked.fits, HOO_linear.fits, Ha_L3.fits
+log rgb/process:    RGB_stacked.fits
+log root:           NB_RGB_LRGB.fits
